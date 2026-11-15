@@ -1,6 +1,6 @@
 /* Guarda los archivos de la app para que abra rápido y funcione sin conexión.
    Nunca guarda datos de usuarios ni respuestas de Google: solo archivos de la propia página. */
-const VERSION = 'anja-v3';
+const VERSION = 'anja-v4';
 const ARCHIVOS = ['./', 'index.html', 'app.js', 'core.js', 'drive.js', 'preguntas.js', 'manifest.webmanifest',
   'vendor/exceljs.min.js', 'vendor/jszip.min.js', 'icons/arbol.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 

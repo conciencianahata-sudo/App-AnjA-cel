@@ -261,7 +261,7 @@
       await refrescar();
       const d = core.cargarDeExcel(estado.libro, codigo);
       if (!d) { vistaLista(); aviso('Ese usuario ya no está en el Excel.', true); return; }
-      vistaFormulario({ campos: d.campos, familia: d.familia, situaciones: d.situaciones }, { codigo, modificado: d.modificado });
+      vistaFormulario({ campos: d.campos, familia: d.familia, situaciones: d.situaciones, biografia: d.biografia }, { codigo, modificado: d.modificado });
     } catch (e) { vistaError(e, () => abrirUsuario(codigo)); }
   }
 
@@ -271,7 +271,7 @@
   let refs = {};       // id de pregunta -> {get, set}
   let grupos = {};     // familia / situaciones
 
-  const datosVacios = () => ({ campos: { q2: core.formatoFecha(core.hoy()) }, familia: [], situaciones: [] });
+  const datosVacios = () => ({ campos: { q2: core.formatoFecha(core.hoy()) }, familia: [], situaciones: [], biografia: [] });
 
   function ajustarAlto(ta) { ta.style.height = 'auto'; ta.style.height = (ta.scrollHeight + 2) + 'px'; }
 
@@ -355,13 +355,14 @@
   function recoger() {
     const campos = {};
     for (const [id, r] of Object.entries(refs)) campos[id] = r.get();
-    return { campos, familia: grupos.familia.obtener(), situaciones: grupos.situaciones.obtener() };
+    return { campos, familia: grupos.familia.obtener(), situaciones: grupos.situaciones.obtener(), biografia: grupos.biografia.obtener() };
   }
 
   function poner(d, { limpio } = { limpio: true }) {
     for (const [id, r] of Object.entries(refs)) r.set((d.campos && d.campos[id]) || '');
     grupos.familia.poner(d.familia || []);
     grupos.situaciones.poner(d.situaciones || []);
+    grupos.biografia.poner(d.biografia || []);
     actualizarEdad();
     if (limpio) estado.foto = JSON.stringify(recoger());
     requestAnimationFrame(() => document.querySelectorAll('#vista textarea.auto').forEach(ajustarAlto));
@@ -399,7 +400,11 @@
     const chips = h('nav', { class: 'chips', 'aria-label': 'Secciones del cuestionario' });
     const secciones = core.SECCIONES.map((sec) => {
       const cuerpo = h('div', { class: 'cuerpo', style: `border-left-color:${sec.color}` });
-      if (sec.especial === 'situaciones') {
+      if (sec.especial === 'biografia') {
+        cuerpo.append(h('p', { class: 'suave', style: 'margin-top:12px', texto: 'Escribe cada acontecimiento importante de tu vida en una fila, en orden cronológico (por ejemplo: Infancia, Adolescencia, 2015, Actualidad).' }));
+        grupos.biografia = crearGrupo({ nombreItem: 'Fila', campos: core.BIOGRAFIA_CAMPOS, disposicion: 'columna', textoBoton: 'Agregar otra fila', minimo: 2, prefijo: 'bio' });
+        cuerpo.append(grupos.biografia.nodo);
+      } else if (sec.especial === 'situaciones') {
         cuerpo.append(h('p', { class: 'suave', style: 'margin-top:12px', texto: 'Piensa en una o varias ocasiones recientes en las que se presentó la dificultad y describe cada parte con detalle.' }));
         grupos.situaciones = crearGrupo({ nombreItem: 'Situación', campos: core.SITUACION_CAMPOS, disposicion: 'columna', textoBoton: 'Agregar otra situación', minimo: 2, prefijo: 'sit' });
         cuerpo.append(grupos.situaciones.nodo);
@@ -485,14 +490,14 @@
       }
       let modificado;
       try {
-        modificado = core.aplicarUsuario(libro, codigo, d.campos, d.familia, d.situaciones, estado.codigo ? estado.modificado : null);
+        modificado = core.aplicarUsuario(libro, codigo, d.campos, d.familia, d.situaciones, estado.codigo ? estado.modificado : null, d.biografia);
       } catch (e) {
         if (!e.conflicto) throw e;
         const cuando = e.actual ? ` (${core.formatoFecha({ anio: e.actual.getUTCFullYear(), mes: e.actual.getUTCMonth() + 1, dia: e.actual.getUTCDate() })} ${String(e.actual.getUTCHours()).padStart(2, '0')}:${String(e.actual.getUTCMinutes()).padStart(2, '0')})` : '';
         if (!(await preguntar('Modificado desde otro dispositivo',
           `Los datos de «${nombre}» cambiaron en el Excel${cuando} después de que los abriste aquí (por ejemplo, desde la PC).\n\nSi guardas ahora, esos cambios se perderán.`,
           { si: 'Guardar de todos modos', no: 'No guardar', peligro: true }))) return null;
-        modificado = core.aplicarUsuario(libro, codigo, d.campos, d.familia, d.situaciones, null);
+        modificado = core.aplicarUsuario(libro, codigo, d.campos, d.familia, d.situaciones, null, d.biografia);
       }
       try {
         const nuevaVersion = await almacen.escribir(await core.guardarLibro(libro.wb), version);
@@ -529,14 +534,14 @@
     if (!r) return;
     const campos = Object.assign({}, r.campos);
     if (!campos.q2) campos.q2 = core.formatoFecha(core.hoy());
-    poner({ campos, familia: r.familia, situaciones: r.situaciones }, { limpio: false });
+    poner({ campos, familia: r.familia, situaciones: r.situaciones, biografia: r.biografia }, { limpio: false });
     window.scrollTo(0, 0);
     aviso(`Se llenaron ${r.reconocidos} preguntas. Revisa los datos y guarda.`);
   }
 
   async function copiarRespuestas() {
     const d = recoger();
-    const texto = core.generarTextoCuestionario(d.campos, d.familia, d.situaciones);
+    const texto = core.generarTextoCuestionario(d.campos, d.familia, d.situaciones, d.biografia);
     try { await navigator.clipboard.writeText(texto); } catch (e) {
       const t = h('textarea', { style: 'position:fixed;opacity:0' }); t.value = texto; document.body.append(t); t.select();
       let ok = false; try { ok = document.execCommand('copy'); } catch (e2) { ok = false; }

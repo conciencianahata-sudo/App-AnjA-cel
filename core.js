@@ -16,8 +16,9 @@
   const SECCIONES = PREG.secciones;
   const FAMILIA_CAMPOS = PREG.familia;      // [[clave, etiqueta], ...]
   const SITUACION_CAMPOS = PREG.situacion;
+  const BIOGRAFIA_CAMPOS = PREG.biografia;  // Historia biográfica relevante (tabla de filas)
   const NOMBRE_EXCEL = 'AnjA Base de Datos.xlsx';
-  const HOJA_USUARIOS = 'Usuarios', HOJA_FAMILIA = 'Familia', HOJA_SITUACIONES = 'Situaciones';
+  const HOJA_USUARIOS = 'Usuarios', HOJA_FAMILIA = 'Familia', HOJA_SITUACIONES = 'Situaciones', HOJA_BIOGRAFIA = 'Biografía';
 
   // ====================================================================
   //  Utilidades de texto y fechas
@@ -66,6 +67,7 @@
   const ALIAS_ETIQUETAS = { q2: ['Fecha de hoy'] };
   const RE_PERSONA = /^persona\s+(\d+)\s*:?$/;
   const RE_SITUACION = /^situacion\s+(\d+)\s*:?$/;      // se compara sobre texto sin acentos
+  const RE_FILA = /^fila\s+(\d+)\s*:?$/;
   const RE_RESPUESTA = /^r\s*:\s*(.*)$/i;
 
   const mapaNormalizado = (pares) => {
@@ -75,13 +77,14 @@
   };
   const camposDirectos = [];
   for (const sec of SECCIONES) {
-    if (sec.especial === 'situaciones') continue;
+    if (sec.especial === 'situaciones' || sec.especial === 'biografia') continue;
     for (const c of aplanar(sec.campos)) if (c.tipo !== 'familia') camposDirectos.push([c.id, c.label]);
   }
   const NORM_CAMPOS = mapaNormalizado(camposDirectos);
   for (const [id, alias] of Object.entries(ALIAS_ETIQUETAS)) for (const a of alias) if (!NORM_CAMPOS.has(normalizar(a))) NORM_CAMPOS.set(normalizar(a), id);
   const NORM_FAMILIA = mapaNormalizado(FAMILIA_CAMPOS);
   const NORM_SITUACION = mapaNormalizado(SITUACION_CAMPOS);
+  const NORM_BIOGRAFIA = mapaNormalizado(BIOGRAFIA_CAMPOS);
   const FILAS = SECCIONES.flatMap((s) => s.campos.filter((c) => c.tipo === 'fila').map((c) => c.campos.map((x) => x.id)));
 
   const TEXTOS_FIJOS_EXTRA = [
@@ -101,7 +104,7 @@
   for (const t of TEXTOS_FIJOS_EXTRA) LINEAS_BORDE.add(normalizar(t));
   const PREFIJOS_BORDE = ['Documento de Word descargado', 'Para enviar tu cuestionario completo',
     'o envíanos el documento por whatsapp'].map(normalizar);
-  const TODAS_ETIQUETAS = new Set([...NORM_CAMPOS.keys(), ...NORM_FAMILIA.keys(), ...NORM_SITUACION.keys(), ...LINEAS_BORDE]);
+  const TODAS_ETIQUETAS = new Set([...NORM_CAMPOS.keys(), ...NORM_FAMILIA.keys(), ...NORM_SITUACION.keys(), ...NORM_BIOGRAFIA.keys(), ...LINEAS_BORDE]);
 
   const esSeparador = (l) => l.length >= 3 && /^(=+|-+)$/.test(l);
   const esBordeFijo = (l) => { const n = normalizar(l); return LINEAS_BORDE.has(n) || PREFIJOS_BORDE.some((p) => n.startsWith(p)); };
@@ -116,13 +119,21 @@
   const ETIQUETAS_EXPORTAR = { q2: 'Fecha de hoy' };
 
   /** Mismo texto que produce el botón «Copiar respuestas» del cuestionario web de AjnA. */
-  function generarTextoCuestionario(campos, familia, situaciones) {
+  function generarTextoCuestionario(campos, familia, situaciones, biografia) {
     const nombre = (campos.q1 || '').trim() || '(sin nombre)';
     const fecha = (campos.q2 || '').trim() || formatoFecha(hoy());
     const L = ['CUESTIONARIO DE HISTORIA CLÍNICA — AjnA', `Paciente: ${nombre}`, `Fecha: ${fecha}`, '='.repeat(50)];
     for (const sec of SECCIONES) {
       L.push('', `${sec.letra} — ${sec.titulo}`.toUpperCase(), '-'.repeat(40));
-      if (sec.especial === 'situaciones') {
+      if (sec.especial === 'biografia') {
+        const filas = (biografia || []).filter((f) => BIOGRAFIA_CAMPOS.some(([k]) => String(f[k] || '').trim()));
+        filas.forEach((fila, i) => {
+          L.push(`Fila ${i + 1}:`);
+          for (const [clave, etiqueta] of BIOGRAFIA_CAMPOS) L.push(`  ${etiqueta}: ${(fila[clave] || '').trim() || '(sin responder)'}`);
+          L.push('');
+        });
+        if (!filas.length) L.push('(sin responder)', '');
+      } else if (sec.especial === 'situaciones') {
         situaciones.forEach((situ, i) => {
           L.push(`Situación ${i + 1}:`);
           for (const [clave, etiqueta] of SITUACION_CAMPOS) L.push(`  ${etiqueta}: ${(situ[clave] || '').trim() || '(sin responder)'}`);
@@ -173,13 +184,53 @@
     return resultado;
   }
 
-  /** Reconoce el texto del cuestionario. Devuelve {campos, familia, situaciones, reconocidos}. */
+  const TITULOS_SECCION = new Set(SECCIONES.flatMap((s) => [normalizar(`${s.letra} — ${s.titulo}`), normalizar(`${s.letra} ${s.titulo}`)]));
+  const TITULO_BIOGRAFIA = new Set(SECCIONES.filter((s) => s.especial === 'biografia').flatMap((s) => [normalizar(`${s.letra} — ${s.titulo}`), normalizar(`${s.letra} ${s.titulo}`)]));
+
+  /**
+   * Si la Historia biográfica viene como TABLA (Markdown con «|» o celdas separadas por tabulador, como al pegar
+   * desde Word), la convierte al formato «Fila N: / Etapa / Fecha: … / Hecho relevante: …» de «Copiar respuestas».
+   * Si ya viene en ese formato, no cambia nada.
+   */
+  function tablaBiografiaAFilas(lineas) {
+    const salida = [];
+    let dentro = false, n = 0;
+    lineas.forEach((linea, k) => {
+      const norm = normalizar(linea);
+      if (TITULOS_SECCION.has(norm)) {
+        dentro = TITULO_BIOGRAFIA.has(norm); n = 0;
+        if (dentro) {                                   // si la sección ya trae «Fila N:», no es una tabla: no tocar
+          for (let j = k + 1; j < lineas.length; j++) {
+            const nj = normalizar(lineas[j]);
+            if (TITULOS_SECCION.has(nj)) break;
+            if (RE_FILA.test(nj)) { dentro = false; break; }
+          }
+        }
+        salida.push(linea); return;
+      }
+      if (dentro && (linea.includes('|') || linea.includes('\t'))) {
+        const celdas = (linea.includes('|') ? linea.trim().replace(/^\||\|$/g, '').split('|') : linea.split('\t')).map((c) => c.trim());
+        if (celdas.length === 2) {
+          if (celdas.every((c) => c && /^[-: ]+$/.test(c))) return;                       // línea «|---|---|»
+          if (celdas.map(normalizar).join('') === BIOGRAFIA_CAMPOS.map(([, e]) => normalizar(e)).join('')) return;   // títulos
+          n += 1;
+          salida.push(`Fila ${n}:`, `  ${BIOGRAFIA_CAMPOS[0][1]}: ${celdas[0]}`, `  ${BIOGRAFIA_CAMPOS[1][1]}: ${celdas[1]}`, '');
+          return;
+        }
+      }
+      salida.push(linea);
+    });
+    return salida;
+  }
+
+  /** Reconoce el texto del cuestionario. Devuelve {campos, familia, situaciones, reconocidos, biografia}. */
   function analizarTextoCuestionario(texto) {
     let lineas = texto.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
     lineas = lineas.filter((l) => !LINEAS_TRANSPARENTES.has(normalizar(l)));
+    lineas = tablaBiografiaAFilas(lineas);
     lineas = unirEtiquetasPartidas(lineas);
     const anclas = [];
-    let personaActual = null, situacionActual = null, contexto = null;
+    let personaActual = null, situacionActual = null, filaActual = null, contexto = null;
     lineas.forEach((linea, i) => {
       const cruda = linea.trim();
       if (!cruda) return;
@@ -189,18 +240,22 @@
       if (m) { personaActual = +m[1]; contexto = 'familia'; anclas.push([i, 'persona', personaActual]); return; }
       m = RE_SITUACION.exec(norm);
       if (m) { situacionActual = +m[1]; contexto = 'situacion'; anclas.push([i, 'situacion', situacionActual]); return; }
+      m = RE_FILA.exec(norm);
+      if (m) { filaActual = +m[1]; contexto = 'biografia'; anclas.push([i, 'fila', filaActual]); return; }
       if (contexto === 'familia' && NORM_FAMILIA.has(norm)) { anclas.push([i, 'campo_familia', [personaActual, NORM_FAMILIA.get(norm), null]]); return; }
       if (contexto === 'situacion' && NORM_SITUACION.has(norm)) { anclas.push([i, 'campo_situacion', [situacionActual, NORM_SITUACION.get(norm), null]]); return; }
+      if (contexto === 'biografia' && NORM_BIOGRAFIA.has(norm)) { anclas.push([i, 'campo_biografia', [filaActual, NORM_BIOGRAFIA.get(norm), null]]); return; }
       if (NORM_CAMPOS.has(norm)) { anclas.push([i, 'campo', NORM_CAMPOS.get(norm)]); contexto = null; return; }
       const dp = cruda.indexOf(':');
       if (dp >= 0) {
         const izq = normalizar(cruda.slice(0, dp)), der = cruda.slice(dp + 1);
         if (contexto === 'familia' && NORM_FAMILIA.has(izq)) { anclas.push([i, 'campo_familia', [personaActual, NORM_FAMILIA.get(izq), der]]); return; }
-        if (contexto === 'situacion' && NORM_SITUACION.has(izq)) { anclas.push([i, 'campo_situacion', [situacionActual, NORM_SITUACION.get(izq), der]]); }
+        if (contexto === 'situacion' && NORM_SITUACION.has(izq)) { anclas.push([i, 'campo_situacion', [situacionActual, NORM_SITUACION.get(izq), der]]); return; }
+        if (contexto === 'biografia' && NORM_BIOGRAFIA.has(izq)) { anclas.push([i, 'campo_biografia', [filaActual, NORM_BIOGRAFIA.get(izq), der]]); }
       }
     });
 
-    const campos = {}, familia = {}, situaciones = {};
+    const campos = {}, familia = {}, situaciones = {}, biografia = {};
     let reconocidos = 0;
     anclas.forEach(([i, tipo, dato], indice) => {
       const fin = indice + 1 < anclas.length ? anclas[indice + 1][0] : lineas.length;
@@ -211,11 +266,11 @@
         const v = textoUtil(valor);
         reconocidos += 1;
         if (v && v !== '(sin responder)') campos[dato] = v;
-      } else if (tipo === 'campo_familia' || tipo === 'campo_situacion') {
+      } else if (tipo === 'campo_familia' || tipo === 'campo_situacion' || tipo === 'campo_biografia') {
         const [grupo, clave, primera] = dato;
         const v = textoUtil((primera !== null ? [primera] : []).concat(cuerpo));
         reconocidos += 1;
-        const destino = tipo === 'campo_familia' ? familia : situaciones;
+        const destino = tipo === 'campo_familia' ? familia : tipo === 'campo_situacion' ? situaciones : biografia;
         if (v && v !== '(sin responder)') (destino[grupo] = destino[grupo] || {})[clave] = v;
       }
     });
@@ -227,7 +282,7 @@
       }
     }
     const ordenado = (obj) => Object.keys(obj).map(Number).sort((a, b) => a - b).map((k) => obj[k]);
-    return { campos, familia: ordenado(familia), situaciones: ordenado(situaciones), reconocidos };
+    return { campos, familia: ordenado(familia), situaciones: ordenado(situaciones), reconocidos, biografia: ordenado(biografia) };
   }
 
   // ====================================================================
@@ -253,7 +308,9 @@
     { id: 'n', header: 'N°', tipo: 'numero', color: '#7A2359', ancho: 6 }];
   const COLUMNAS_FAMILIA = BASE_HIJAS.concat(FAMILIA_CAMPOS.map(([k, e]) => ({ id: k, header: e, tipo: 'texto', color: '#7A2359', ancho: 26 })));
   const COLUMNAS_SITUACIONES = BASE_HIJAS.concat(SITUACION_CAMPOS.map(([k, e]) => ({ id: k, header: e.split(' (')[0], tipo: 'textarea', color: '#7A2359', ancho: 48 })));
-  const HOJAS = [[HOJA_USUARIOS, COLUMNAS_USUARIOS], [HOJA_FAMILIA, COLUMNAS_FAMILIA], [HOJA_SITUACIONES, COLUMNAS_SITUACIONES]];
+  const COLUMNAS_BIOGRAFIA = BASE_HIJAS.concat(BIOGRAFIA_CAMPOS.map(([k, e]) => ({ id: k, header: e, tipo: 'textarea', color: '#2E8C6A', ancho: 40 })));
+  const HOJAS = [[HOJA_USUARIOS, COLUMNAS_USUARIOS], [HOJA_FAMILIA, COLUMNAS_FAMILIA], [HOJA_SITUACIONES, COLUMNAS_SITUACIONES],
+    [HOJA_BIOGRAFIA, COLUMNAS_BIOGRAFIA]];
 
   function letraColumna(n) { let s = ''; while (n > 0) { const r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = Math.floor((n - 1) / 26); } return s; }
 
@@ -422,7 +479,7 @@
       return registros.sort((a, b) => a[0] - b[0]).map((x) => x[1]);
     };
     return { campos, familia: leer(HOJA_FAMILIA, COLUMNAS_FAMILIA), situaciones: leer(HOJA_SITUACIONES, COLUMNAS_SITUACIONES),
-      modificado: mod instanceof Date ? mod : null };
+      biografia: leer(HOJA_BIOGRAFIA, COLUMNAS_BIOGRAFIA), modificado: mod instanceof Date ? mod : null };
   }
 
   /** Decide el código de un usuario nuevo. {codigo, existente, nombreExistente}. */
@@ -442,7 +499,7 @@
    * Si se da «modificadoEsperado» y el Excel ya tiene otra hora para ese usuario, lanza un error con
    * .conflicto = true (alguien lo cambió desde otro dispositivo) sin tocar nada.
    */
-  function aplicarUsuario(libro, codigo, campos, familia, situaciones, modificadoEsperado) {
+  function aplicarUsuario(libro, codigo, campos, familia, situaciones, modificadoEsperado, biografia) {
     const { ws, mapa } = libro.hojas[HOJA_USUARIOS];
     const existente = buscarFila(ws, codigo);
     if (modificadoEsperado && existente !== null) {
@@ -458,7 +515,9 @@
     ajustarFiltro(ws);
 
     const nombre = (campos.q1 || '').trim();
-    for (const [hoja, columnas, registros] of [[HOJA_FAMILIA, COLUMNAS_FAMILIA, familia], [HOJA_SITUACIONES, COLUMNAS_SITUACIONES, situaciones]]) {
+    const hijas = [[HOJA_FAMILIA, COLUMNAS_FAMILIA, familia], [HOJA_SITUACIONES, COLUMNAS_SITUACIONES, situaciones]];
+    if (Array.isArray(biografia)) hijas.push([HOJA_BIOGRAFIA, COLUMNAS_BIOGRAFIA, biografia]);   // sin biografía: no tocar esa hoja
+    for (const [hoja, columnas, registros] of hijas) {
       const { ws: w, mapa: m } = libro.hojas[hoja];
       for (let r = ultimaFila(w); r >= 2; r--) if (textoPlano(w.getRow(r).getCell(1).value) === codigo) w.spliceRows(r, 1);
       let n = 0;
@@ -475,7 +534,8 @@
   }
 
   return {
-    SECCIONES, FAMILIA_CAMPOS, SITUACION_CAMPOS, NOMBRE_EXCEL, COLUMNAS_USUARIOS, COLUMNAS_FAMILIA, COLUMNAS_SITUACIONES,
+    SECCIONES, FAMILIA_CAMPOS, SITUACION_CAMPOS, BIOGRAFIA_CAMPOS, NOMBRE_EXCEL, COLUMNAS_USUARIOS, COLUMNAS_FAMILIA, COLUMNAS_SITUACIONES,
+    COLUMNAS_BIOGRAFIA,
     normalizar, parsearFecha, formatoFecha, fechaUTC, hoy, calcularEdad, generarCodigo, aplanar,
     generarTextoCuestionario, analizarTextoCuestionario,
     abrirLibro, guardarLibro, listarUsuarios, cargarDeExcel, resolverCodigo, aplicarUsuario, textoValor,
